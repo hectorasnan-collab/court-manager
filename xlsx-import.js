@@ -118,7 +118,7 @@ function importScheduleEntry(db, entry, fields) {
   const players = names.map(name => {
     const existing = findName(staged.players,name);
     if (existing) return existing.id;
-    const profile = {level:3,gender:'any',surface:'',frequency:0,av:E.allAv()};
+    const profile = {level:E.defaultLevel(sport),gender:'any',surface:'',frequency:0,av:E.allAv()};
     const player = {id:++staged.seq,name,gender:'X',phone:'',notes:'',travel:0,profiles:{[sport]:profile},importedFromExcel:true};
     staged.players.push(player);
     added++;
@@ -318,8 +318,13 @@ async function readMemberRegistry(file) {
     const name = [col('B'),col('A')].filter(Boolean).join(' ').replace(/\s+/g,' ');
     if (!name) return [];
     const birthYear = registryBirthYear(col('H'));
-    return [{row,name,phone:excelPhoneText(col('C')),phone2:excelPhoneText(col('D')),birthYear}];
+    return [{row,name,phone:excelPhoneText(col('C')),phone2:excelPhoneText(col('D')),birthYear,tennisLevel:registryTennisLevel(col('J'))}];
   });
+}
+
+function registryTennisLevel(value) {
+  const code = excelKey(value).match(/^#?(A\+|[A-G])(?=\s|\(|$)/)?.[1];
+  return ['G','F','E','D','C','B','A','A+'].indexOf(code)+1 || null;
 }
 
 function registryBirthYear(value) {
@@ -329,7 +334,7 @@ function registryBirthYear(value) {
   return Number.isInteger(year) && year >= 1000 && year <= Number(E.today().slice(0,4)) ? year : null;
 }
 
-function registryBirthYearUpdates(players, members) {
+function registryMemberValues(players, members, field) {
   const nameKey = name => (excelKey(name).match(/[\p{L}]+/gu)||[]).sort().join(' ');
   const playersByName = new Map();
   const playersByPhone = new Map();
@@ -347,28 +352,27 @@ function registryBirthYearUpdates(players, members) {
       playersByPhone.set(phone,matches);
     }
   }
-  const years = new Map();
+  const values = new Map();
   for (const member of members) {
-    if (!member.birthYear) continue;
+    if (!member[field]) continue;
     const matches = playersByName.get(nameKey(member.name)) || [];
     const phoneMatches = new Set([...normalizedPhones(member)].flatMap(phone=>playersByPhone.get(phone)||[]));
     const candidates = matches.length>1 ? matches.filter(player=>phoneMatches.has(player)) :
       matches.length===1 ? matches : similarPeople([...phoneMatches],member.name);
     const player = candidates.length===1 ? candidates[0] : null;
     if (!player) continue;
-    if (!years.has(player.id)) years.set(player.id,new Set());
-    years.get(player.id).add(member.birthYear);
+    if (!values.has(player.id)) values.set(player.id,new Set());
+    values.get(player.id).add(member[field]);
   }
-  return new Map(players.filter(p=>!E.validDate(p.birthdate)&&!registryBirthYear(p.birthYear)&&years.get(p.id)?.size===1)
-    .map(p=>[p.id,[...years.get(p.id)][0]]));
+  return new Map([...values].filter(([,choices])=>choices.size===1).map(([id,choices])=>[id,[...choices][0]]));
 }
 
 function replaceMemberRegistry(database, members) {
   const next = E.clone(database);
   for (const key of ['players','requests','bookings','holds','relations','cancellations','audit']) next[key]=[];
-  next.players = members.map(({name,phone,phone2,birthYear,aliases,notes})=>({
+  next.players = members.map(({name,phone,phone2,birthYear,tennisLevel,aliases,notes})=>({
     id:++next.seq,name,phone,phone2,birthYear,aliases:aliases||[],gender:'X',notes:notes||'',travel:0,importedFromExcel:true,
-    profiles:{tennis:{level:3,gender:'any',surface:'',frequency:0,av:E.allAv()}}
+    profiles:{tennis:{level:tennisLevel || E.defaultLevel('tennis'),gender:'any',surface:'',frequency:0,av:E.allAv()}}
   }));
   return next;
 }
@@ -392,33 +396,47 @@ function setupRegistryImport() {
       }
       const repeated = [...groups.values()].filter(group=>group.length>1);
       preview.innerHTML = `<p>${members.length} γραμμές παικτών · ${repeated.length} ομάδες με ίδιο όνομα.</p>
-        <p>Η επιλογή του αρχείου συμπληρώνει αυτόματα τα έτη γέννησης που λείπουν όπου υπάρχει σαφής αντιστοίχιση. Από το έτος υπολογίζεται η ηλικία στην καρτέλα.</p>
+        <p>Η επιλογή του αρχείου συμπληρώνει αυτόματα τα έτη γέννησης που λείπουν όπου υπάρχει σαφής αντιστοίχιση. Από το έτος υπολογίζεται η ηλικία στην καρτέλα. Όπου το Excel δίνει επίπεδο τένις, ενημερώνεται και το επίπεδο της καρτέλας.</p>
         <p>Οι καρτέλες με κοινό τηλέφωνο και συμβατό όνομα συγχωνεύονται αυτόματα. Μπορείς να ελέγξεις και να αποεπιλέξεις άλλες γραμμές με ίδιο όνομα.</p>
         ${repeated.length?`<details><summary>Έλεγχος εγγραφών με ίδιο όνομα</summary>${repeated.map(group=>`<fieldset><legend>${esc(group[0].name)}</legend>${group.map(m=>`<label class="checkrow"><input type="checkbox" data-registry-row="${m.row}" checked> Γραμμή ${m.row} · ${esc(m.phone||'—')} · ${m.birthYear||'—'}</label>`).join('')}</fieldset>`).join('')}</details>`:''}
         <div class="toolbar">${btn('Εξαγωγή αντιγράφου JSON','export','','secondary')}<button type="button" class="danger" id="apply-registry">Αντικατάσταση μητρώου και εκκαθάριση κρατήσεων</button></div>
         <p role="status" id="member-registry-result"></p>`;
       const result = preview.querySelector('#member-registry-result');
-      const updates = registryBirthYearUpdates(db.players,members);
+      const years = registryMemberValues(db.players,members,'birthYear');
+      const levels = registryMemberValues(db.players,members,'tennisLevel');
+      const updates = db.players.filter(player =>
+        (years.has(player.id) && !E.validDate(player.birthdate) && !registryBirthYear(player.birthYear)) ||
+        (levels.has(player.id) && player.profiles.tennis && player.profiles.tennis.level!==levels.get(player.id)));
       const sourceYears = members.filter(member=>member.birthYear).length;
       result.textContent = sourceYears+' γραμμές στο Excel έχουν έγκυρο έτος γέννησης. ';
-      if (updates.size) {
+      if (updates.length) {
         try {
           const next = E.clone(db);
-          for (const player of next.players) if (updates.has(player.id)) {
-            player.birthdate = '';
-            player.birthYear = updates.get(player.id);
+          const updatedIds = new Set(updates.map(player=>player.id));
+          let yearCount = 0, levelCount = 0;
+          for (const player of next.players) {
+            if (!updatedIds.has(player.id)) continue;
+            if (years.has(player.id) && !E.validDate(player.birthdate) && !registryBirthYear(player.birthYear)) {
+              player.birthdate = '';
+              player.birthYear = years.get(player.id);
+              yearCount++;
+            }
+            if (levels.has(player.id) && player.profiles.tennis && player.profiles.tennis.level!==levels.get(player.id)) {
+              player.profiles.tennis.level = levels.get(player.id);
+              levelCount++;
+            }
           }
-          E.audit(next,'Συμπλήρωση ετών γέννησης',updates.size+' καρτέλες',user.name);
+          E.audit(next,'Ενημέρωση μητρώου Excel',yearCount+' έτη γέννησης · '+levelCount+' επίπεδα τένις',user.name);
           localStorage.setItem(key,JSON.stringify(next));
           db = next;
           results = [];
           storageError = false;
-          result.textContent += 'Συμπληρώθηκε αυτόματα το έτος γέννησης σε '+updates.size+' καρτέλες.';
+          result.textContent += yearCount+' έτη γέννησης και '+levelCount+' επίπεδα τένις ενημερώθηκαν.';
         } catch (err) {
-          result.textContent += 'Η αποθήκευση των ετών γέννησης απέτυχε.';
+          result.textContent += 'Η αποθήκευση των ενημερώσεων απέτυχε.';
         }
       } else {
-        result.textContent += 'Δεν βρέθηκαν υπάρχουσες καρτέλες με ελλιπές έτος γέννησης και σαφή αντιστοίχιση.';
+        result.textContent += 'Δεν χρειάστηκαν ενημερώσεις σε υπάρχουσες καρτέλες.';
       }
       preview.querySelector('#apply-registry').onclick = () => {
         const excluded = new Set([...preview.querySelectorAll('[data-registry-row]:not(:checked)')].map(input=>Number(input.dataset.registryRow)));
@@ -531,7 +549,7 @@ function combinedMember(first,second) {
   }
   const [phone='',phone2='',...extra] = phones.values();
   const notes=[...new Set([first.notes,second.notes,...extra.map(value=>'Τηλέφωνο: '+value)].filter(Boolean))].join('\n');
-  return {...first,name,phone,phone2,notes,birthYear:first.birthYear||second.birthYear,
+  return {...first,name,phone,phone2,notes,birthYear:first.birthYear||second.birthYear,tennisLevel:first.tennisLevel||second.tennisLevel,
     birthdate:first.birthdate||second.birthdate,age:first.age??second.age,
     gender:first.gender==='X'?second.gender:first.gender,
     aliases:[...new Set([first.name,second.name,...(first.aliases||[]),...(second.aliases||[])])].filter(alias=>alias!==name)};
