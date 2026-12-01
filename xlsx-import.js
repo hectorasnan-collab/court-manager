@@ -3,7 +3,7 @@ const excelKey = value => String(value ?? '').normalize('NFD').replace(/\p{M}/gu
 const xmlNodes = (root, tag) => [...root.getElementsByTagNameNS('*', tag)];
 const excelText = node => xmlNodes(node, 't').map(t => t.textContent).join('');
 
-async function readWeeklySchedule(file) {
+async function readExcelSheets(file, includeSheet) {
   if (!/\.xlsx$/i.test(file.name)) throw Error('Επίλεξε αρχείο .xlsx.');
   const zip = await JSZip.loadAsync(await file.arrayBuffer());
   async function xml(path) {
@@ -16,9 +16,8 @@ async function readWeeklySchedule(file) {
   const [book, rels] = await Promise.all([xml('xl/workbook.xml'), xml('xl/_rels/workbook.xml.rels')]);
   const targets = new Map(xmlNodes(rels, 'Relationship').map(r => [r.getAttribute('Id'), r.getAttribute('Target')]));
   const strings = zip.file('xl/sharedStrings.xml') ? xmlNodes(await xml('xl/sharedStrings.xml'), 'si').map(excelText) : [];
-  const sheets = xmlNodes(book, 'sheet').filter(s => scheduleDays.includes(excelKey(s.getAttribute('name'))));
-  if (!sheets.length) throw Error('Δεν βρέθηκαν ημερήσια φύλλα με ελληνικές ονομασίες ημερών.');
-  const extracted = await Promise.all(sheets.map(async sheet => {
+  const sheets = xmlNodes(book, 'sheet').filter(s => includeSheet(excelKey(s.getAttribute('name'))));
+  return Promise.all(sheets.map(async sheet => {
     const rel = [...sheet.attributes].find(a => a.localName === 'id');
     const target = targets.get(rel?.value);
     const path = target?.startsWith('/') ? target.slice(1) : 'xl/' + target;
@@ -28,9 +27,14 @@ async function readWeeklySchedule(file) {
       const value = xmlNodes(c, 'v')[0]?.textContent || '';
       return [c.getAttribute('r'), type === 's' ? strings[Number(value)] || '' : type === 'inlineStr' ? excelText(c) : value];
     }));
-    return scheduleSheet(sheet.getAttribute('name'), cells);
+    return {name:sheet.getAttribute('name'),cells};
   }));
-  return extracted.sort((a,b) => scheduleDays.indexOf(excelKey(a.name)) - scheduleDays.indexOf(excelKey(b.name)));
+}
+
+async function readWeeklySchedule(file) {
+  const sheets = await readExcelSheets(file,name=>scheduleDays.includes(name));
+  if (!sheets.length) throw Error('Δεν βρέθηκαν ημερήσια φύλλα με ελληνικές ονομασίες ημερών.');
+  return sheets.map(({name,cells})=>scheduleSheet(name,cells)).sort((a,b) => scheduleDays.indexOf(excelKey(a.name)) - scheduleDays.indexOf(excelKey(b.name)));
 }
 
 function scheduleResource(header) {
@@ -101,9 +105,14 @@ function importScheduleEntry(db, entry, fields) {
   if (entry.expected && E.coachNeeded(activity)) E.check(names.length===entry.expected,'Το PR'+entry.expected+' απαιτεί '+entry.expected+' συμμετέχοντες.');
   const staged = E.clone(db);
   function findName(list, name) {
+    const id = name.match(/^#([A-Za-z0-9-]+)$/)?.[1];
+    if (id) return E.check(list.find(person=>String(person.id)===id),'Δεν βρέθηκε καρτέλα '+name+'.');
     const matches = list.filter(person=>excelKey(person.name)===excelKey(name));
-    E.check(matches.length<2,'Πάνω από μία καρτέλα με το όνομα '+name+'.');
-    return matches[0];
+    E.check(matches.length<2,'Πάνω από μία καρτέλα με το όνομα '+name+'. Κωδικοί: '+matches.map(p=>'#'+p.id).join(', '));
+    if (matches[0]) return matches[0];
+    const similar = similarPeople(list,name);
+    E.check(!similar.length||fields.has('confirmNew'),'Πιθανή αντιστοίχιση για '+name+': '+similar.slice(0,5).map(p=>p.name+' #'+p.id).join(', ')+'. Βάλε #κωδικό ή επιβεβαίωσε νέο άτομο.');
+    return null;
   }
   let added = 0;
   const players = names.map(name => {
@@ -185,6 +194,7 @@ function setupScheduleImport() {
           fields.set('day', (row.dataset.year || form.elements.year.value)+'-'+row.dataset.month+'-'+row.dataset.day);
           for (const key of ['start','end','activity','players','coach']) fields.set(key,row.querySelector('[name='+key+']').value);
           if (form.elements.newCoach.checked) fields.set('newCoach','yes');
+          if (row.querySelector('[name=confirmNew]').checked) fields.set('confirmNew','yes');
           const status = row.querySelector('.schedule-row-status');
           try {
             if (bulk && /(?:^|[^\p{L}])ΑΚΥΡ/u.test(excelKey(entry.raw))) {
@@ -255,8 +265,118 @@ function schedulePreviewRow(entry,sheet,index) {
       ${field('Δραστηριότητα',select('activity',activities.map(a=>[a,actName(a)]),entry.activity))}
       ${field('Προπονητής',input('coach',entry.coach))}
     </div>
-    ${field('Παίκτες',input('players',entry.names))}
+    ${field('Παίκτες ή #κωδικοί καρτελών',input('players',entry.names))}
+    <label class="checkrow"><input type="checkbox" name="confirmNew"> Δημιουργία νέας καρτέλας ακόμη κι αν υπάρχει παρόμοιο όνομα</label>
     <details><summary>Αρχικό κελί Excel</summary><p class="schedule-source">${esc(entry.raw)}</p></details>
     <p class="schedule-row-status mini" role="status"></p>
   </fieldset>`;
+}
+
+function nameWords(name) {
+  const greek = 'ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩ';
+  const latin = ['A','V','G','D','E','Z','I','TH','I','K','L','M','N','X','O','P','R','S','T','I','F','CH','PS','O'];
+  return (excelKey(name).match(/[\p{L}]+/gu)||[]).map(word => {
+    const aliases = {GEORGE:'GIORGOS', GIORGOS:'GIORGOS', GIORG:'GIORG', YORGOS:'GIORGOS'};
+    word = [...word.replaceAll('ΟΥ','OU')].map(letter => latin[greek.indexOf(letter)] || letter).join('');
+    return (aliases[word]||word).replaceAll('PH','F').replaceAll('Y','I');
+  });
+}
+
+function nameWordMatch(a,b) {
+  if (a===b) return true;
+  if (Math.min(a.length,b.length)>=3&&(a.startsWith(b)||b.startsWith(a))) return true;
+  if (Math.min(a.length,b.length)<4||Math.abs(a.length-b.length)>1) return false;
+  const [short,long] = a.length<=b.length?[a,b]:[b,a];
+  const difference = [...short].findIndex((c,i)=>c!==long[i]);
+  if (short.length!==long.length) return difference<0 || short.slice(difference)===long.slice(difference+1);
+  return short.slice(difference+1)===long.slice(difference+1) ||
+    short[difference]===long[difference+1] && short[difference+1]===long[difference] && short.slice(difference+2)===long.slice(difference+2);
+}
+
+function similarPeople(people,name,excludeId) {
+  const words = nameWords(name);
+  if (words.length<2) return [];
+  return people.filter(person=>{
+    if (person.id===excludeId || / · DEMO \d+$/.test(person.name)) return false;
+    const candidate = nameWords(person.name);
+    if (candidate.length<2) return false;
+    const first = words[0], last = words.at(-1), a = candidate[0], b = candidate.at(-1);
+    return nameWordMatch(first,a)&&nameWordMatch(last,b) || nameWordMatch(first,b)&&nameWordMatch(last,a);
+  });
+}
+
+async function readMemberRegistry(file) {
+  const [sheet] = await readExcelSheets(file,name=>name==='DATA');
+  if (!sheet) throw Error('Δεν βρέθηκε φύλλο DATA στο αρχείο.');
+  const {cells} = sheet;
+  if (excelKey(cells.get('B1'))!=='ΟΝΟΜΑ' || !excelKey(cells.get('C1')).includes('ΤΗΛΕΦΩΝΟ')) {
+    throw Error('Το φύλλο DATA δεν έχει τη μορφή του μητρώου του κλαμπ.');
+  }
+  const numbers = [...new Set([...cells.keys()].filter(k=>/^[AB]\d+$/.test(k)).map(k=>Number(k.slice(1))))].sort((a,b)=>a-b);
+  return numbers.filter(row=>row>1).flatMap(row=>{
+    const col = letter=>String(cells.get(letter+row)||'').trim();
+    const name = [col('B'),col('A')].filter(Boolean).join(' ').replace(/\s+/g,' ');
+    if (!name) return [];
+    const birthYear = /^\d{4}$/.test(col('H')) ? Number(col('H')) : null;
+    return [{row,name,phone:col('C'),phone2:col('D'),birthYear}];
+  });
+}
+
+function replaceMemberRegistry(database, members) {
+  const next = E.clone(database);
+  for (const key of ['players','requests','bookings','holds','relations','cancellations','audit']) next[key]=[];
+  next.players = members.map(({name,phone,phone2,birthYear})=>({
+    id:++next.seq,name,phone,phone2,birthYear,gender:'X',notes:'',travel:0,importedFromExcel:true,
+    profiles:{tennis:{level:3,gender:'any',surface:'',frequency:0,av:E.allAv()}}
+  }));
+  return next;
+}
+
+function setupRegistryImport() {
+  const picker = $('#member-registry');
+  const preview = $('#member-registry-preview');
+  picker.onchange = async () => {
+    const file = picker.files[0];
+    preview.textContent = file?'Ανάγνωση μητρώου…':'';
+    if (!file) return;
+    try {
+      const members = await readMemberRegistry(file);
+      if (!preview.isConnected || picker.files[0]!==file) return;
+      if (!members.length) throw Error('Το φύλλο DATA δεν έχει εγγραφές παικτών.');
+      const groups = new Map();
+      for (const member of members) {
+        const name = excelKey(member.name);
+        if (!groups.has(name)) groups.set(name,[]);
+        groups.get(name).push(member);
+      }
+      const repeated = [...groups.values()].filter(group=>group.length>1);
+      preview.innerHTML = `<p>${members.length} γραμμές παικτών · ${repeated.length} ομάδες με ίδιο όνομα.</p>
+        <p>Οι γραμμές με ίδιο όνομα παραμένουν ξεχωριστές. Αν επιβεβαιώσεις ότι κάποια γραμμή είναι διπλή, μπορείς να την αποεπιλέξεις.</p>
+        ${repeated.length?`<details><summary>Έλεγχος εγγραφών με ίδιο όνομα</summary>${repeated.map(group=>`<fieldset><legend>${esc(group[0].name)}</legend>${group.map(m=>`<label class="checkrow"><input type="checkbox" data-registry-row="${m.row}" checked> Γραμμή ${m.row} · ${esc(m.phone||'—')} · ${m.birthYear||'—'}</label>`).join('')}</fieldset>`).join('')}</details>`:''}
+        <div class="toolbar">${btn('Εξαγωγή αντιγράφου JSON','export','','secondary')}<button type="button" class="danger" id="apply-registry">Αντικατάσταση μητρώου και εκκαθάριση κρατήσεων</button></div>
+        <p role="status" id="member-registry-result"></p>`;
+      preview.querySelector('#apply-registry').onclick = () => {
+        const excluded = new Set([...preview.querySelectorAll('[data-registry-row]:not(:checked)')].map(input=>Number(input.dataset.registryRow)));
+        const chosen = members.filter(m=>!excluded.has(m.row));
+        if (!chosen.length) return;
+        if (!confirm('Θα διαγραφούν οι υπάρχοντες παίκτες, κρατήσεις και αιτήματα. Θα εισαχθούν '+chosen.length+' εγγραφές. Οι εγκαταστάσεις και οι προπονητές θα διατηρηθούν. Συνέχεια;')) return;
+        try {
+          const next = replaceMemberRegistry(db,chosen);
+          E.audit(next,'Αντικατάσταση μητρώου',chosen.length+' εγγραφές',user.name);
+          localStorage.setItem(key,JSON.stringify(next));
+          db = next;
+          storageError = false;
+          current = profileId = null;
+          searchText = '';
+          results = [];
+          go('players');
+          toast('Εισήχθησαν '+chosen.length+' εγγραφές παικτών.');
+        } catch (err) {
+          preview.querySelector('#member-registry-result').textContent = err.message;
+        }
+      };
+    } catch (err) {
+      if (preview.isConnected && picker.files[0]===file) preview.textContent = err.message;
+    }
+  };
 }
