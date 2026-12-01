@@ -330,9 +330,11 @@ function registryBirthYear(value) {
 }
 
 function registryBirthYearUpdates(players, members) {
+  const nameKey = name => (excelKey(name).match(/[\p{L}]+/gu)||[]).sort().join(' ');
   const playersByName = new Map();
   for (const player of players) {
-    for (const label of new Set([player.name,...(player.aliases||[])].map(excelKey))) {
+    for (const label of new Set([player.name,...(player.aliases||[])].map(nameKey))) {
+      if (!label) continue;
       const matches = playersByName.get(label) || [];
       matches.push(player);
       playersByName.set(label,matches);
@@ -341,13 +343,12 @@ function registryBirthYearUpdates(players, members) {
   const years = new Map();
   for (const member of members) {
     if (!member.birthYear) continue;
-    const matches = playersByName.get(excelKey(member.name)) || [];
+    const matches = playersByName.get(nameKey(member.name)) || [];
     const phones = [member.phone,member.phone2].map(duplicatePhone).filter(Boolean);
     const matchingPhone = matches.filter(player =>
       [player.phone,player.phone2].map(duplicatePhone).some(phone=>phones.includes(phone)));
     const single = matches.length===1 ? matches[0] : null;
-    const noComparablePhone = !phones.length || (single && ![single.phone,single.phone2].some(duplicatePhone));
-    const player = matchingPhone.length===1 ? matchingPhone[0] : single && noComparablePhone ? single : null;
+    const player = single || (matchingPhone.length===1 ? matchingPhone[0] : null);
     if (!player) continue;
     if (!years.has(player.id)) years.set(player.id,new Set());
     years.get(player.id).add(member.birthYear);
@@ -385,18 +386,16 @@ function setupRegistryImport() {
       }
       const repeated = [...groups.values()].filter(group=>group.length>1);
       preview.innerHTML = `<p>${members.length} γραμμές παικτών · ${repeated.length} ομάδες με ίδιο όνομα.</p>
-        <p>Για καρτέλες που έχουν ήδη εισαχθεί, μπορείς να συμπληρώσεις μόνο τα έτη γέννησης που λείπουν.</p>
+        <p>Η επιλογή του αρχείου συμπληρώνει αυτόματα τα έτη γέννησης που λείπουν όπου υπάρχει σαφής αντιστοίχιση. Από το έτος υπολογίζεται η ηλικία στην καρτέλα.</p>
         <p>Οι καρτέλες με κοινό τηλέφωνο και συμβατό όνομα συγχωνεύονται αυτόματα. Μπορείς να ελέγξεις και να αποεπιλέξεις άλλες γραμμές με ίδιο όνομα.</p>
         ${repeated.length?`<details><summary>Έλεγχος εγγραφών με ίδιο όνομα</summary>${repeated.map(group=>`<fieldset><legend>${esc(group[0].name)}</legend>${group.map(m=>`<label class="checkrow"><input type="checkbox" data-registry-row="${m.row}" checked> Γραμμή ${m.row} · ${esc(m.phone||'—')} · ${m.birthYear||'—'}</label>`).join('')}</fieldset>`).join('')}</details>`:''}
-        <div class="toolbar">${btn('Εξαγωγή αντιγράφου JSON','export','','secondary')}<button type="button" id="update-birth-years">Συμπλήρωση ετών γέννησης</button><button type="button" class="danger" id="apply-registry">Αντικατάσταση μητρώου και εκκαθάριση κρατήσεων</button></div>
+        <div class="toolbar">${btn('Εξαγωγή αντιγράφου JSON','export','','secondary')}<button type="button" class="danger" id="apply-registry">Αντικατάσταση μητρώου και εκκαθάριση κρατήσεων</button></div>
         <p role="status" id="member-registry-result"></p>`;
-      preview.querySelector('#update-birth-years').onclick = () => {
-        const result = preview.querySelector('#member-registry-result');
-        const updates = registryBirthYearUpdates(db.players,members);
-        if (!updates.size) {
-          result.textContent = 'Δεν βρέθηκαν καρτέλες με ελλιπές έτος γέννησης και σαφή αντιστοίχιση.';
-          return;
-        }
+      const result = preview.querySelector('#member-registry-result');
+      const updates = registryBirthYearUpdates(db.players,members);
+      const sourceYears = members.filter(member=>member.birthYear).length;
+      result.textContent = sourceYears+' γραμμές στο Excel έχουν έγκυρο έτος γέννησης. ';
+      if (updates.size) {
         try {
           const next = E.clone(db);
           for (const player of next.players) if (updates.has(player.id)) player.birthYear = updates.get(player.id);
@@ -405,11 +404,13 @@ function setupRegistryImport() {
           db = next;
           results = [];
           storageError = false;
-          result.textContent = 'Συμπληρώθηκε το έτος γέννησης σε '+updates.size+' καρτέλες.';
+          result.textContent += 'Συμπληρώθηκε αυτόματα το έτος γέννησης σε '+updates.size+' καρτέλες.';
         } catch (err) {
-          result.textContent = err.message;
+          result.textContent += 'Η αποθήκευση των ετών γέννησης απέτυχε.';
         }
-      };
+      } else {
+        result.textContent += 'Δεν βρέθηκαν υπάρχουσες καρτέλες με ελλιπές έτος γέννησης και σαφή αντιστοίχιση.';
+      }
       preview.querySelector('#apply-registry').onclick = () => {
         const excluded = new Set([...preview.querySelectorAll('[data-registry-row]:not(:checked)')].map(input=>Number(input.dataset.registryRow)));
         const selected = members.filter(m=>!excluded.has(m.row));
