@@ -332,6 +332,8 @@ function registryBirthYear(value) {
 function registryBirthYearUpdates(players, members) {
   const nameKey = name => (excelKey(name).match(/[\p{L}]+/gu)||[]).sort().join(' ');
   const playersByName = new Map();
+  const playersByPhone = new Map();
+  const normalizedPhones = person => new Set([person.phone,person.phone2].map(duplicatePhone).filter(Boolean));
   for (const player of players) {
     for (const label of new Set([player.name,...(player.aliases||[])].map(nameKey))) {
       if (!label) continue;
@@ -339,21 +341,25 @@ function registryBirthYearUpdates(players, members) {
       matches.push(player);
       playersByName.set(label,matches);
     }
+    for (const phone of normalizedPhones(player)) {
+      const matches = playersByPhone.get(phone) || [];
+      matches.push(player);
+      playersByPhone.set(phone,matches);
+    }
   }
   const years = new Map();
   for (const member of members) {
     if (!member.birthYear) continue;
     const matches = playersByName.get(nameKey(member.name)) || [];
-    const phones = [member.phone,member.phone2].map(duplicatePhone).filter(Boolean);
-    const matchingPhone = matches.filter(player =>
-      [player.phone,player.phone2].map(duplicatePhone).some(phone=>phones.includes(phone)));
-    const single = matches.length===1 ? matches[0] : null;
-    const player = single || (matchingPhone.length===1 ? matchingPhone[0] : null);
+    const phoneMatches = new Set([...normalizedPhones(member)].flatMap(phone=>playersByPhone.get(phone)||[]));
+    const candidates = matches.length>1 ? matches.filter(player=>phoneMatches.has(player)) :
+      matches.length===1 ? matches : similarPeople([...phoneMatches],member.name);
+    const player = candidates.length===1 ? candidates[0] : null;
     if (!player) continue;
     if (!years.has(player.id)) years.set(player.id,new Set());
     years.get(player.id).add(member.birthYear);
   }
-  return new Map(players.filter(p=>!p.birthdate&&!p.birthYear&&years.get(p.id)?.size===1)
+  return new Map(players.filter(p=>!E.validDate(p.birthdate)&&!registryBirthYear(p.birthYear)&&years.get(p.id)?.size===1)
     .map(p=>[p.id,[...years.get(p.id)][0]]));
 }
 
@@ -398,7 +404,10 @@ function setupRegistryImport() {
       if (updates.size) {
         try {
           const next = E.clone(db);
-          for (const player of next.players) if (updates.has(player.id)) player.birthYear = updates.get(player.id);
+          for (const player of next.players) if (updates.has(player.id)) {
+            player.birthdate = '';
+            player.birthYear = updates.get(player.id);
+          }
           E.audit(next,'Συμπλήρωση ετών γέννησης',updates.size+' καρτέλες',user.name);
           localStorage.setItem(key,JSON.stringify(next));
           db = next;
