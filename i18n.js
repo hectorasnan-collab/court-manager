@@ -1,5 +1,9 @@
 /* Local dictionary: interface labels only. User-entered data stays unchanged. */
-(()=>{let pairs=`Συνδέσου ως Διοίκηση για να ενεργοποιήσεις τη διαγραφή.|Sign in as an administrator to enable deletion.
+(()=>{let pairs=`Έτος γέννησης (αν δεν έχεις πλήρη ημερομηνία)|Birth year (if the full date is unknown)
+Απαιτείται ονοματεπώνυμο.|Enter a full name.
+Μη έγκυρη ημερομηνία γέννησης|Invalid date of birth
+Συμπλήρωσε ημερομηνία ή έτος γέννησης. Η ηλικία πρέπει να είναι 5–110 ετών.|Enter a birth date or year. Age must be 5–110.
+Συνδέσου ως Διοίκηση για να ενεργοποιήσεις τη διαγραφή.|Sign in as an administrator to enable deletion.
 Διαχείριση καρτελών|Profile management
 Διαγραφή όλων των πελατών και προπονητών|Delete all customers and coaches
 Διαγραφή πελατών και προπονητών|Delete customers and coaches
