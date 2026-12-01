@@ -1,0 +1,262 @@
+const scheduleDays = ['ΔΕΥΤΕΡΑ', 'ΤΡΙΤΗ', 'ΤΕΤΑΡΤΗ', 'ΠΕΜΠΤΗ', 'ΠΑΡΑΣΚΕΥΗ', 'ΣΑΒΒΑΤΟ', 'ΚΥΡΙΑΚΗ'];
+const excelKey = value => String(value ?? '').normalize('NFD').replace(/\p{M}/gu, '').trim().replace(/\s+/g, ' ').toUpperCase();
+const xmlNodes = (root, tag) => [...root.getElementsByTagNameNS('*', tag)];
+const excelText = node => xmlNodes(node, 't').map(t => t.textContent).join('');
+
+async function readWeeklySchedule(file) {
+  if (!/\.xlsx$/i.test(file.name)) throw Error('Επίλεξε αρχείο .xlsx.');
+  const zip = await JSZip.loadAsync(await file.arrayBuffer());
+  async function xml(path) {
+    const entry = zip.file(path);
+    if (!entry) throw Error('Λείπει τμήμα του βιβλίου Excel.');
+    const doc = new DOMParser().parseFromString(await entry.async('string'), 'application/xml');
+    if (doc.querySelector('parsererror')) throw Error('Το αρχείο Excel δεν διαβάζεται.');
+    return doc;
+  }
+  const [book, rels] = await Promise.all([xml('xl/workbook.xml'), xml('xl/_rels/workbook.xml.rels')]);
+  const targets = new Map(xmlNodes(rels, 'Relationship').map(r => [r.getAttribute('Id'), r.getAttribute('Target')]));
+  const strings = zip.file('xl/sharedStrings.xml') ? xmlNodes(await xml('xl/sharedStrings.xml'), 'si').map(excelText) : [];
+  const sheets = xmlNodes(book, 'sheet').filter(s => scheduleDays.includes(excelKey(s.getAttribute('name'))));
+  if (!sheets.length) throw Error('Δεν βρέθηκαν ημερήσια φύλλα με ελληνικές ονομασίες ημερών.');
+  const extracted = await Promise.all(sheets.map(async sheet => {
+    const rel = [...sheet.attributes].find(a => a.localName === 'id');
+    const target = targets.get(rel?.value);
+    const path = target?.startsWith('/') ? target.slice(1) : 'xl/' + target;
+    const doc = await xml(path);
+    const cells = new Map(xmlNodes(doc, 'c').map(c => {
+      const type = c.getAttribute('t');
+      const value = xmlNodes(c, 'v')[0]?.textContent || '';
+      return [c.getAttribute('r'), type === 's' ? strings[Number(value)] || '' : type === 'inlineStr' ? excelText(c) : value];
+    }));
+    return scheduleSheet(sheet.getAttribute('name'), cells);
+  }));
+  return extracted.sort((a,b) => scheduleDays.indexOf(excelKey(a.name)) - scheduleDays.indexOf(excelKey(b.name)));
+}
+
+function scheduleResource(header) {
+  const h = excelKey(header);
+  const tennis = h.match(/^ΓΗΠΕΔΟ\s*([1-6])\b/);
+  const mini = h.match(/^ΜΙΝΙ\s*([12])\b/);
+  const padel = h.match(/^PADEL\s*([12])\b/);
+  if (tennis) return {id:'T'+tennis[1], sport:'tennis'};
+  if (mini) return {id:'MINI'+mini[1], sport:'tennis', name:'Μίνι '+mini[1]};
+  if (padel) return {id:'P'+padel[1], sport:'padel'};
+  if (h === 'PILATES') return {id:'R1', sport:'pilates'};
+  return null;
+}
+
+function scheduleSheet(name, cells) {
+  const date = (cells.get('B1') || '').match(/\b(\d{1,2})[/.](\d{1,2})(?:[/.](\d{4}))?\b/);
+  if (!date) throw Error('Λείπει ημερομηνία από το φύλλο '+name+'.');
+  const headers = [...cells].filter(([cell]) => /^[A-Z]+4$/.test(cell));
+  const result = {name, day:+date[1], month:+date[2], year:date[3] || '', entries:[], skipped:0};
+  let columns = 0;
+  for (const [cell, label] of headers) {
+    const resource = scheduleResource(label);
+    if (!resource) continue;
+    columns++;
+    const column = cell.slice(0,-1);
+    const nextColumn = String.fromCharCode(column.charCodeAt(0)+1);
+    const seen = new Set();
+    let previous = null;
+    for (let row=5; row<=200; row++) {
+      const slot = cells.get('A'+row);
+      const raw = (cells.get(column+row) || '').trim();
+      if (!slot || !raw) { previous=null; continue; }
+      if (excelKey(raw) === 'ΔΕΣ ΑΡΧΕΙΟ PADEL') { result.skipped++; previous=null; continue; }
+      const coach = (cells.get(nextColumn+row) || '').trim().replace(/^[ΧX×-]$/iu, '');
+      const range = raw.match(/^\s*(\d{1,2}:\d{2})\s*[-–—]\s*(\d{1,2}:\d{2})/);
+      const start = range ? E.mins(range[1]) : slot.includes(':') ? E.mins(slot.slice(0,5)) : Math.round(Number(slot)*1440);
+      const end = range ? E.mins(range[2]) : start+60;
+      if (!Number.isFinite(start) || !Number.isFinite(end)) { previous=null; continue; }
+      const signature = [start,end,excelKey(raw),excelKey(coach)].join('|');
+      if (seen.has(signature)) continue;
+      seen.add(signature);
+      if (!range && previous && previous.end===start && previous.raw===raw && previous.coach===coach) {
+        previous.end=end;
+        previous.cells+=' / '+column+row;
+        continue;
+      }
+      const lesson = raw.match(/\b(?:PR\s*([12])|PRIVATE)\b/i);
+      const activity = resource.sport==='pilates' ? (lesson?.[1]==='1'||lesson&&!lesson[1]?'private':'session') : (lesson||coach?'lesson':'court');
+      const line = raw.replace(/^\s*\d{1,2}:\d{2}\s*[-–—]\s*\d{1,2}:\d{2}\s*/, '')
+        .replace(/^\s*(?:PR\s*[12]|PRIVATE)\b\s*/i,'').split(/\r?\n/).find(x=>x.trim()) || '';
+      const suggested = line.replace(/\s*\([^)]*\)\s*(?=$|\s+[-–—])/g,'').split(/\s+[-–—]\s+|\s*;\s*/).map(x=>x.trim());
+      const names = suggested.every(x=>/^[\p{L}\p{M}.'’ -]+$/u.test(x)&&x.split(/\s+/).length>=2&&!/\bGROUP\b/i.test(x)) ? suggested.join('; ') : '';
+      previous = {resource,label,cells:column+row,start,end,raw,coach,activity,names,expected:Number(lesson?.[1])||0};
+      result.entries.push(previous);
+    }
+  }
+  if (!columns) throw Error('Δεν βρέθηκαν εγκαταστάσεις στο φύλλο '+name+'.');
+  return result;
+}
+
+function importScheduleEntry(db, entry, fields) {
+  const value = key => String(fields.get(key) || '').trim();
+  const day = value('day'), start = E.mins(value('start')), end = E.mins(value('end'));
+  const activity = value('activity');
+  const names = value('players').split(/[;\n]+/).map(s=>s.trim()).filter(Boolean);
+  const {sport,id:resource} = entry.resource;
+  E.check(names.length && new Set(names.map(excelKey)).size===names.length,'Συμπλήρωσε διαφορετικά ονόματα παικτών.');
+  if (entry.expected && E.coachNeeded(activity)) E.check(names.length===entry.expected,'Το PR'+entry.expected+' απαιτεί '+entry.expected+' συμμετέχοντες.');
+  const staged = E.clone(db);
+  function findName(list, name) {
+    const matches = list.filter(person=>excelKey(person.name)===excelKey(name));
+    E.check(matches.length<2,'Πάνω από μία καρτέλα με το όνομα '+name+'.');
+    return matches[0];
+  }
+  let added = 0;
+  const players = names.map(name => {
+    const existing = findName(staged.players,name);
+    if (existing) return existing.id;
+    const profile = {level:3,gender:'any',surface:'',frequency:0,av:E.allAv()};
+    const player = {id:++staged.seq,name,gender:'X',phone:'',notes:'',travel:0,profiles:{[sport]:profile},importedFromExcel:true};
+    staged.players.push(player);
+    added++;
+    return player.id;
+  });
+  if (!E.get(staged.resources,resource) && entry.resource.name) staged.resources.push({...entry.resource,active:true,surface:''});
+  const coachLabel = value('coach');
+  let coach = null;
+  if (E.coachNeeded(activity)) {
+    E.check(coachLabel,'Συμπλήρωσε τον προπονητή.');
+    let person = findName(staged.coaches,coachLabel);
+    if (!person) {
+      E.check(fields.has('newCoach'),'Επίλεξε δημιουργία καρτέλας για νέο προπονητή.');
+      person = {id:E.id(staged,'c'),name:coachLabel,sports:[sport],av:E.allAv(),max:35,absences:[],notes:''};
+      staged.coaches.push(person);
+    }
+    coach = person.id;
+  }
+  const matches = staged.bookings.filter(b=>b.resource===resource&&b.day===day&&b.start===start&&b.end===end);
+  if (matches.some(b=>b.activity===activity&&b.coach===coach&&b.players.length===players.length&&players.every(p=>b.players.includes(p)))) return {duplicate:true};
+  E.check(!staged.bookings.some(b=>b.status==='completed'&&b.resource===resource&&b.day===day&&b.start<end&&start<b.end),'Σύγκρουση με ολοκληρωμένη κράτηση.');
+  E.addBooking(staged,{sport,resource,day,start,end,activity,players,coach,fixed:false},{allowUnknownAge:true});
+  return {db:staged,added};
+}
+function setupScheduleImport() {
+  const picker = $('#schedule-xlsx');
+  const preview = $('#schedule-preview');
+  picker.onchange = async () => {
+    const file = picker.files[0];
+    if (!file) { preview.replaceChildren(); return; }
+    preview.textContent = 'Ανάγνωση αρχείου…';
+    try {
+      const sheets = await readWeeklySchedule(file);
+      if (!preview.isConnected || picker.files[0] !== file) return;
+      const entries = sheets.flatMap(sheet=>sheet.entries);
+      const skipped = sheets.reduce((count,sheet)=>count+sheet.skipped,0);
+      let index = 0;
+      preview.innerHTML = `<p>${sheets.length} ημερήσια φύλλα · ${entries.length} εγγραφές προς έλεγχο · ${skipped} παραπομπές σε άλλο αρχείο πάντελ.</p>
+        <form id="schedule-import-form">
+          <div class="toolbar">
+            ${field('Έτος για ημερομηνίες χωρίς έτος', input('year',E.today().slice(0,4),'number','min="1900" max="9999" required'))}
+            <label class="checkrow"><input type="checkbox" name="newCoach"> Δημιουργία καρτέλας για νέους προπονητές</label>
+          </div>
+          <div class="toolbar"><button type="button" data-schedule-bulk="file">Εισαγωγή όλων των εγγραφών του αρχείου</button></div>
+          <p id="schedule-result" role="status" aria-live="polite"></p>
+          <p>Μπορείς να εισαγάγεις ολόκληρο το αρχείο, μία ημέρα ή μεμονωμένες εγγραφές. Διόρθωσε τα πεδία που χρειάζονται έλεγχο πριν δοκιμάσεις ξανά. Χώρισε τα ονόματα με ελληνικό ερωτηματικό (;). Οι νέοι παίκτες αποκτούν καρτέλα και χρειάζονται ημερομηνία γέννησης πριν χρησιμοποιηθούν στην εύρεση συμπαικτών.</p>
+          ${sheets.map((sheet,i)=>`<details class="schedule-day" ${i===0?'open':''}>
+            <summary>${esc(sheet.name)} · ${sheet.day}/${sheet.month} · ${sheet.entries.length} εγγραφές</summary>
+            <div class="toolbar"><button type="button" data-schedule-bulk="day">Εισαγωγή όλων των εγγραφών της ημέρας</button></div>
+            <div class="schedule-rows">${sheet.entries.map(entry=>schedulePreviewRow(entry,sheet,index++)).join('')}</div>
+          </details>`).join('')}
+          <button type="submit" value="selected">Εισαγωγή επιλεγμένων κρατήσεων</button>
+        </form>`;
+      const form = preview.querySelector('form');
+      const result = preview.querySelector('#schedule-result');
+      function importRows(scope, container) {
+        if (!form.reportValidity()) return;
+        const bulk = scope === 'day' || scope === 'file';
+        const selected = [...container.querySelectorAll('[data-schedule-index]')].filter(row => {
+          const checkbox = row.querySelector('[name=selected]');
+          return !checkbox.disabled && (bulk || checkbox.checked);
+        });
+        if (!selected.length) {
+          result.textContent = bulk ? 'Δεν υπάρχουν άλλες εγγραφές σε αυτή την επιλογή.' : 'Επίλεξε τουλάχιστον μία εγγραφή.';
+          toast(result.textContent);
+          return;
+        }
+        let working = db, saved = 0, players = 0, duplicates = 0, failed = 0;
+        const successes = [];
+        for (const row of selected) {
+          const entry = entries[Number(row.dataset.scheduleIndex)];
+          const fields = new FormData();
+          fields.set('day', (row.dataset.year || form.elements.year.value)+'-'+row.dataset.month+'-'+row.dataset.day);
+          for (const key of ['start','end','activity','players','coach']) fields.set(key,row.querySelector('[name='+key+']').value);
+          if (form.elements.newCoach.checked) fields.set('newCoach','yes');
+          const status = row.querySelector('.schedule-row-status');
+          try {
+            if (bulk && /(?:^|[^\p{L}])ΑΚΥΡ/u.test(excelKey(entry.raw))) {
+              throw Error('Το κελί αναφέρει ακύρωση. Έλεγξέ το πριν από μεμονωμένη εισαγωγή.');
+            }
+            const output = importScheduleEntry(working,entry,fields);
+            if (output.duplicate) {
+              duplicates++;
+              status.textContent = 'Υπάρχει ήδη.';
+              row.querySelector('[name=selected]').checked = false;
+              continue;
+            }
+            working = output.db;
+            players += output.added;
+            saved++;
+            successes.push(row);
+          } catch (err) {
+            failed++;
+            if (scope !== 'file') row.closest('.schedule-day').open = true;
+            status.textContent = err.message;
+          }
+        }
+        if (saved) {
+          try {
+            E.audit(working,'Εισαγωγή Excel',saved+' κρατήσεις · '+players+' νέοι παίκτες',user.name);
+            localStorage.setItem(key,JSON.stringify(working));
+            db = working;
+            storageError = false;
+            for (const row of successes) {
+              const checkbox = row.querySelector('[name=selected]');
+              checkbox.checked = false;
+              checkbox.disabled = true;
+              row.querySelector('.schedule-row-status').textContent = 'Αποθηκεύτηκε.';
+            }
+          } catch {
+            result.textContent = 'Η τοπική αποθήκευση απέτυχε. Καμία από τις νέες αλλαγές δεν εφαρμόστηκε.';
+            return;
+          }
+        }
+        result.textContent = `${saved} κρατήσεις · ${players} νέοι παίκτες · ${duplicates} ήδη καταχωρισμένες · ${failed} χρειάζονται διόρθωση.`;
+        toast(result.textContent);
+      }
+      form.onsubmit = event => {
+        event.preventDefault();
+        importRows('selected',form);
+      };
+      for (const button of form.querySelectorAll('[data-schedule-bulk]')) {
+        button.onclick = () => {
+          const scope = button.dataset.scheduleBulk;
+          importRows(scope,scope === 'day' ? button.closest('.schedule-day') : form);
+        };
+      }
+    } catch (err) {
+      if (preview.isConnected && picker.files[0] === file) preview.textContent = err.message;
+    }
+  };
+}
+
+function schedulePreviewRow(entry,sheet,index) {
+  const padded = value => String(value).padStart(2,'0');
+  const activities = entry.resource.sport === 'pilates' ? ['session','private'] : entry.resource.sport === 'tennis' ? ['court','lesson','single','double'] : ['court','lesson','double'];
+  return `<fieldset class="schedule-row" data-schedule-index="${index}" data-year="${esc(sheet.year)}" data-month="${padded(sheet.month)}" data-day="${padded(sheet.day)}">
+    <legend>${esc(entry.label)} · ${esc(entry.cells)}</legend>
+    <label class="checkrow"><input type="checkbox" name="selected"> Εισαγωγή εγγραφής</label>
+    <div class="grid">
+      ${field('Έναρξη',input('start',E.tm(entry.start)))}
+      ${field('Λήξη',input('end',E.tm(entry.end)))}
+      ${field('Δραστηριότητα',select('activity',activities.map(a=>[a,actName(a)]),entry.activity))}
+      ${field('Προπονητής',input('coach',entry.coach))}
+    </div>
+    ${field('Παίκτες',input('players',entry.names))}
+    <details><summary>Αρχικό κελί Excel</summary><p class="schedule-source">${esc(entry.raw)}</p></details>
+    <p class="schedule-row-status mini" role="status"></p>
+  </fieldset>`;
+}
