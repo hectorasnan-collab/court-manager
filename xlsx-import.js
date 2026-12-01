@@ -318,7 +318,7 @@ async function readMemberRegistry(file) {
     const name = [col('B'),col('A')].filter(Boolean).join(' ').replace(/\s+/g,' ');
     if (!name) return [];
     const birthYear = /^\d{4}$/.test(col('H')) ? Number(col('H')) : null;
-    return [{row,name,phone:col('C'),phone2:col('D'),birthYear}];
+    return [{row,name,phone:excelPhoneText(col('C')),phone2:excelPhoneText(col('D')),birthYear}];
   });
 }
 
@@ -382,8 +382,26 @@ function setupRegistryImport() {
   };
 }
 
+function excelPhoneText(value) {
+  const text = String(value ?? '').trim();
+  const scientific = /^\d+(?:[.,]\d+)?e[+-]?\d+$/i.test(text);
+  const decimal = /^\d{10,14}[.,]0*$/.test(text);
+  if (!scientific && !decimal) return text;
+  const number = Number(text.replace(',','.'));
+  if (!Number.isSafeInteger(number) || !/^[1-9]\d{9,13}$/.test(String(number))) return text;
+  return String(number);
+}
+
+function repairStoredPhones(database) {
+  for (const player of database.players) {
+    for (const key of ['phone','phone2']) {
+      if (player[key] != null) player[key] = excelPhoneText(player[key]);
+    }
+  }
+}
+
 function duplicatePhone(value) {
-  let digits = String(value||'').trim().replace(/[\s()+.-]/g,'');
+  let digits = excelPhoneText(value).replace(/[\s()+.-]/g,'');
   if (/^0030\d{10}$/.test(digits)) digits=digits.slice(4);
   if (/^30\d{10}$/.test(digits)) digits=digits.slice(2);
   return /^[1-9]\d{9}$/.test(digits)?digits:'';
@@ -423,7 +441,7 @@ function combinedMember(first,second) {
   const phones = new Map();
   for (const phone of [first.phone,first.phone2,second.phone,second.phone2].filter(Boolean)) {
     const key = duplicatePhone(phone)||phone;
-    if (!phones.has(key)) phones.set(key,phone);
+    if (!phones.has(key)) phones.set(key,excelPhoneText(phone));
   }
   const [phone='',phone2='',...extra] = phones.values();
   const notes=[...new Set([first.notes,second.notes,...extra.map(value=>'Τηλέφωνο: '+value)].filter(Boolean))].join('\n');
