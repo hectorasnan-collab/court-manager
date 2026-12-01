@@ -393,11 +393,32 @@ function excelPhoneText(value) {
 }
 
 function repairStoredPhones(database) {
+  let changed = 0;
   for (const player of database.players) {
     for (const key of ['phone','phone2']) {
-      if (player[key] != null) player[key] = excelPhoneText(player[key]);
+      if (player[key] == null) continue;
+      const clean = excelPhoneText(player[key]);
+      if (player[key] !== clean) {
+        player[key] = clean;
+        changed++;
+      }
     }
   }
+  return changed;
+}
+
+function repairMemberPhones() {
+  const next = E.clone(db);
+  const changed = repairStoredPhones(next);
+  if (!changed) {
+    toast('Δεν βρέθηκαν τηλέφωνα σε μορφή Excel προς διόρθωση.');
+    return;
+  }
+  localStorage.setItem(key,JSON.stringify(next));
+  db = next;
+  storageError = false;
+  render();
+  toast('Διορθώθηκαν '+changed+' τηλέφωνα.');
 }
 
 function duplicatePhone(value) {
