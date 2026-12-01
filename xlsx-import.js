@@ -107,7 +107,7 @@ function importScheduleEntry(db, entry, fields) {
   function findName(list, name) {
     const id = name.match(/^#([A-Za-z0-9-]+)$/)?.[1];
     if (id) return E.check(list.find(person=>String(person.id)===id),'Δεν βρέθηκε καρτέλα '+name+'.');
-    const matches = list.filter(person=>excelKey(person.name)===excelKey(name));
+    const matches = list.filter(person=>[person.name,...(person.aliases||[])].some(label=>excelKey(label)===excelKey(name)));
     E.check(matches.length<2,'Πάνω από μία καρτέλα με το όνομα '+name+'. Κωδικοί: '+matches.map(p=>'#'+p.id).join(', '));
     if (matches[0]) return matches[0];
     const similar = similarPeople(list,name);
@@ -325,8 +325,8 @@ async function readMemberRegistry(file) {
 function replaceMemberRegistry(database, members) {
   const next = E.clone(database);
   for (const key of ['players','requests','bookings','holds','relations','cancellations','audit']) next[key]=[];
-  next.players = members.map(({name,phone,phone2,birthYear})=>({
-    id:++next.seq,name,phone,phone2,birthYear,gender:'X',notes:'',travel:0,importedFromExcel:true,
+  next.players = members.map(({name,phone,phone2,birthYear,aliases,notes})=>({
+    id:++next.seq,name,phone,phone2,birthYear,aliases:aliases||[],gender:'X',notes:notes||'',travel:0,importedFromExcel:true,
     profiles:{tennis:{level:3,gender:'any',surface:'',frequency:0,av:E.allAv()}}
   }));
   return next;
@@ -351,15 +351,16 @@ function setupRegistryImport() {
       }
       const repeated = [...groups.values()].filter(group=>group.length>1);
       preview.innerHTML = `<p>${members.length} γραμμές παικτών · ${repeated.length} ομάδες με ίδιο όνομα.</p>
-        <p>Οι γραμμές με ίδιο όνομα παραμένουν ξεχωριστές. Αν επιβεβαιώσεις ότι κάποια γραμμή είναι διπλή, μπορείς να την αποεπιλέξεις.</p>
+        <p>Οι καρτέλες με κοινό τηλέφωνο και συμβατό όνομα συγχωνεύονται αυτόματα. Μπορείς να ελέγξεις και να αποεπιλέξεις άλλες γραμμές με ίδιο όνομα.</p>
         ${repeated.length?`<details><summary>Έλεγχος εγγραφών με ίδιο όνομα</summary>${repeated.map(group=>`<fieldset><legend>${esc(group[0].name)}</legend>${group.map(m=>`<label class="checkrow"><input type="checkbox" data-registry-row="${m.row}" checked> Γραμμή ${m.row} · ${esc(m.phone||'—')} · ${m.birthYear||'—'}</label>`).join('')}</fieldset>`).join('')}</details>`:''}
         <div class="toolbar">${btn('Εξαγωγή αντιγράφου JSON','export','','secondary')}<button type="button" class="danger" id="apply-registry">Αντικατάσταση μητρώου και εκκαθάριση κρατήσεων</button></div>
         <p role="status" id="member-registry-result"></p>`;
       preview.querySelector('#apply-registry').onclick = () => {
         const excluded = new Set([...preview.querySelectorAll('[data-registry-row]:not(:checked)')].map(input=>Number(input.dataset.registryRow)));
-        const chosen = members.filter(m=>!excluded.has(m.row));
+        const selected = members.filter(m=>!excluded.has(m.row));
+        const chosen = mergeRegistryRows(selected);
         if (!chosen.length) return;
-        if (!confirm('Θα διαγραφούν οι υπάρχοντες παίκτες, κρατήσεις και αιτήματα. Θα εισαχθούν '+chosen.length+' εγγραφές. Οι εγκαταστάσεις και οι προπονητές θα διατηρηθούν. Συνέχεια;')) return;
+        if (!confirm('Θα διαγραφούν οι υπάρχοντες παίκτες, κρατήσεις και αιτήματα. Θα εισαχθούν ' +chosen.length+' εγγραφές μετά από '+(selected.length-chosen.length)+' συγχωνεύσεις. Οι εγκαταστάσεις και οι προπονητές θα διατηρηθούν. Συνέχεια;')) return;
         try {
           const next = replaceMemberRegistry(db,chosen);
           E.audit(next,'Αντικατάσταση μητρώου',chosen.length+' εγγραφές',user.name);
@@ -379,4 +380,145 @@ function setupRegistryImport() {
       if (preview.isConnected && picker.files[0]===file) preview.textContent = err.message;
     }
   };
+}
+
+function duplicatePhone(value) {
+  let digits = String(value||'').trim().replace(/[\s()+.-]/g,'');
+  if (/^0030\d{10}$/.test(digits)) digits=digits.slice(4);
+  if (/^30\d{10}$/.test(digits)) digits=digits.slice(2);
+  return /^[1-9]\d{9}$/.test(digits)?digits:'';
+}
+
+function duplicateIdentity(name) {
+  const aliases = {ΝΙΚΟΛΑΟΣ:'ΝΙΚΟΣ'};
+  return (excelKey(name).match(/[\p{L}]+/gu)||[]).map(word=>aliases[word]||word).sort().join(' ');
+}
+
+function duplicateMemberPairs(members) {
+  const byPhone = new Map(), pairs = new Map();
+  for (const [i,member] of members.entries()) {
+    const identity = duplicateIdentity(member.name);
+    if (!identity.includes(' ')) continue;
+    const phones = new Set([member.phone,member.phone2].map(duplicatePhone).filter(Boolean));
+    for (const phone of phones) {
+      const match = phone+'|'+identity;
+      const previous = byPhone.get(match)||[];
+      for (const j of previous) {
+        const other = members[j];
+        const year = p=>Number(p.birthdate?.slice(0,4)||p.birthYear)||0;
+        if (year(member)&&year(other)&&year(member)!==year(other)) continue;
+        if (member.birthdate&&other.birthdate&&member.birthdate!==other.birthdate) continue;
+        if (['M','F'].includes(member.gender)&&['M','F'].includes(other.gender)&&member.gender!==other.gender) continue;
+        pairs.set(j+'|'+i,[j,i]);
+      }
+      previous.push(i);
+      byPhone.set(match,previous);
+    }
+  }
+  return [...pairs.values()];
+}
+
+function combinedMember(first,second) {
+  const name = second.name.length>first.name.length?second.name:first.name;
+  const phones = new Map();
+  for (const phone of [first.phone,first.phone2,second.phone,second.phone2].filter(Boolean)) {
+    const key = duplicatePhone(phone)||phone;
+    if (!phones.has(key)) phones.set(key,phone);
+  }
+  const [phone='',phone2='',...extra] = phones.values();
+  const notes=[...new Set([first.notes,second.notes,...extra.map(value=>'Τηλέφωνο: '+value)].filter(Boolean))].join('\n');
+  return {...first,name,phone,phone2,notes,birthYear:first.birthYear||second.birthYear,
+    birthdate:first.birthdate||second.birthdate,age:first.age??second.age,
+    gender:first.gender==='X'?second.gender:first.gender,
+    aliases:[...new Set([first.name,second.name,...(first.aliases||[]),...(second.aliases||[])])].filter(alias=>alias!==name)};
+}
+
+function mergeRegistryRows(members) {
+  const result = members.slice();
+  for (const [i,j] of duplicateMemberPairs(members)) {
+    if (!result[i]||!result[j]||!duplicateMemberPairs([result[i],result[j]]).length) continue;
+    result[i]=combinedMember(result[i],result[j]);
+    result[j]=null;
+  }
+  return result.filter(Boolean);
+}
+
+function mergeExistingMembers(database) {
+  const next=E.clone(database);
+  const suggestions=duplicateMemberPairs(next.players).map(([i,j])=>[next.players[i],next.players[j]]);
+  const merged=[], skipped=[];
+  for (const [a,b] of suggestions) {
+    const first=E.get(next.players,a.id), second=E.get(next.players,b.id);
+    if (!first||!second||!duplicateMemberPairs([first,second]).length) continue;
+    const both = ids=>ids?.includes(first.id)&&ids.includes(second.id);
+    const slots=[...next.bookings,...next.holds];
+    const firstSlots=slots.filter(s=>s.players.includes(first.id));
+    const secondSlots=slots.filter(s=>s.players.includes(second.id));
+    const blocked=firstSlots.some(x=>secondSlots.some(y=>E.overlap(x,y))) ||
+      next.requests.some(r=>both(r.players)||both(r.previousHold?.players)) ||
+      next.cancellations?.some(c=>both(c.entries.map(e=>e.player)));
+    if (blocked) { skipped.push([first.name,second.name]); continue; }
+    const change=id=>id===second.id?first.id:id;
+    const ids=list=>[...new Set(list.map(change))];
+    function references(item) {
+      for (const key of ['players','attended','declined','original']) if (Array.isArray(item[key])) item[key]=ids(item[key]);
+      for (const key of ['members','feedback','entries']) for (const entry of item[key]||[]) {
+        entry.player=change(entry.player);
+        if (entry.replacement) entry.replacement=change(entry.replacement);
+      }
+      if (item.answers&&Object.hasOwn(item.answers,second.id)) {
+        item.answers[first.id]=item.answers[second.id];
+        delete item.answers[second.id];
+      }
+    }
+    for (const item of [...slots,...next.requests,...(next.cancellations||[])]) {
+      references(item);
+      if (item.previousHold) references(item.previousHold);
+    }
+    Object.assign(first,combinedMember(first,second),{
+      profiles:{...second.profiles,...first.profiles},guardians:[...(first.guardians||[]),...(second.guardians||[])]
+    });
+    next.players=next.players.filter(p=>p.id!==second.id);
+    for (const p of next.players) if (p.guardians) {
+      const linked=new Set();
+      p.guardians=p.guardians.filter(g=>{
+        if (!g.memberId) return true;
+        g.memberId=change(g.memberId);
+        if (g.memberId===p.id||linked.has(g.memberId)) return false;
+        linked.add(g.memberId);
+        return true;
+      });
+    }
+    const relations=new Map();
+    const priority={blocked:3,negative:2,positive:1};
+    for (const edge of next.relations) {
+      edge.a=change(edge.a);
+      edge.b=change(edge.b);
+      if (edge.a===edge.b) continue;
+      const key=[edge.a,edge.b,edge.sport].join('|');
+      if (!relations.has(key)||(priority[edge.state]||0)>(priority[relations.get(key).state]||0)) relations.set(key,edge);
+    }
+    next.relations=[...relations.values()];
+    merged.push([a.name,b.name]);
+  }
+  return {next,merged,skipped};
+}
+
+function reviewMemberDuplicates() {
+  const {next,merged,skipped}=mergeExistingMembers(db);
+  const list=pairs=>`<ul>${pairs.map(pair=>`<li>${esc(pair.join(' / '))}</li>`).join('')}</ul>`;
+  dialog('Διπλοεγγραφές πελατών',`<form>
+    <p>${merged.length} συγχωνεύσεις με κοινό τηλέφωνο και συμβατό ονοματεπώνυμο.</p>
+    ${merged.length?`<details><summary>Καρτέλες που θα συγχωνευτούν</summary>${list(merged)}</details>`:''}
+    ${skipped.length?`<details><summary>${skipped.length} περιπτώσεις με συγκρούσεις συμμετοχής</summary>${list(skipped)}</details>`:''}
+    ${merged.length?'<button type="submit">Συγχώνευση διπλοεγγραφών</button>':''}
+  </form>`,()=>{
+    if (!merged.length) return;
+    E.audit(next,'Συγχώνευση πελατών',merged.length+' διπλοεγγραφές',user.name);
+    localStorage.setItem(key,JSON.stringify(next));
+    db=next;
+    profileId=null;
+    results=[];
+    toast('Συγχωνεύτηκαν '+merged.length+' διπλοεγγραφές.');
+  });
 }
