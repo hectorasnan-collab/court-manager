@@ -1,5 +1,6 @@
 /* Local dictionary: interface labels only. User-entered data stays unchanged. */
-(()=>{let pairs=`Διαχείριση καρτελών|Profile management
+(()=>{let pairs=`Συνδέσου ως Διοίκηση για να ενεργοποιήσεις τη διαγραφή.|Sign in as an administrator to enable deletion.
+Διαχείριση καρτελών|Profile management
 Διαγραφή όλων των πελατών και προπονητών|Delete all customers and coaches
 Διαγραφή πελατών και προπονητών|Delete customers and coaches
 Απαιτείται σύνδεση ως Διοίκηση.|An administrator must sign in.
