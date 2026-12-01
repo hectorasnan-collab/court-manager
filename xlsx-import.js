@@ -119,7 +119,7 @@ function importScheduleEntry(db, entry, fields) {
     const existing = findName(staged.players,name);
     if (existing) return existing.id;
     const profile = {level:E.defaultLevel(sport),gender:'any',surface:'',frequency:0,av:E.allAv()};
-    const player = {id:++staged.seq,name,gender:'X',phone:'',notes:'',travel:0,profiles:{[sport]:profile},importedFromExcel:true};
+    const player = {id:E.nextPlayerId(staged),name,gender:'X',phone:'',notes:'',travel:0,profiles:{[sport]:profile},importedFromExcel:true};
     staged.players.push(player);
     added++;
     return player.id;
@@ -369,9 +369,9 @@ function registryMemberValues(players, members, field) {
 
 function replaceMemberRegistry(database, members) {
   const next = E.clone(database);
-  for (const key of ['players','requests','bookings','holds','relations','cancellations','audit']) next[key]=[];
+  for (const key of ['requests','bookings','holds','relations','cancellations','audit']) next[key]=[];
   next.players = members.map(({name,phone,phone2,birthYear,tennisLevel,aliases,notes})=>({
-    id:++next.seq,name,phone,phone2,birthYear,aliases:aliases||[],gender:'X',notes:notes||'',travel:0,importedFromExcel:true,
+    id:E.nextPlayerId(next),name,phone,phone2,birthYear,aliases:aliases||[],gender:'X',notes:notes||'',travel:0,importedFromExcel:true,
     profiles:{tennis:{level:tennisLevel || E.defaultLevel('tennis'),gender:'any',surface:'',frequency:0,av:E.allAv()}}
   }));
   return next;

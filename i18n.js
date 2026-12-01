@@ -12,7 +12,7 @@
 Λάθος κωδικός Διοίκησης.|Incorrect administration password.
 Οριστική διαγραφή|Delete permanently
 Οι καρτέλες πελατών και προπονητών διαγράφηκαν.|All customer and coach profiles were deleted.
-Θα διαγραφούν οι καρτέλες πελατών και προπονητών, τα αιτήματα, οι κρατήσεις τους και το ιστορικό ακυρώσεων. Οι εγκαταστάσεις και οι δεσμεύσεις χωρίς συμμετέχοντες διατηρούνται.|This deletes customer and coach profiles, their requests and bookings, and cancellation history. Facilities and blocks without participants are retained.
+Θα διαγραφούν οι καρτέλες πελατών και προπονητών, τα αιτήματα, οι κρατήσεις τους και το ιστορικό ακυρώσεων. Οι εγκαταστάσεις και οι δεσμεύσεις χωρίς συμμετέχοντες διατηρούνται. Η αρίθμηση νέων παικτών ξεκινά ξανά από το 1.|This deletes customer and coach profiles, their requests and bookings, and cancellation history. Facilities and blocks without participants are retained. New player numbering starts again at 1.
 Άθλημα και συμμετέχοντες|Sport and participants
 Γνωστοί πελάτες|Known participants
 Διαθεσιμότητα|Availability

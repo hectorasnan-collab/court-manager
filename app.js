@@ -96,7 +96,7 @@ function editPlayer(p){
   const age=E.ageAt(data);
   E.check((age>=5&&age<=110)||(p?.importedFromExcel&&!o.birthdate&&!o.birthYear),'Συμπλήρωσε ημερομηνία ή έτος γέννησης. Η ηλικία πρέπει να είναι 5–110 ετών.');
   data.age=Number.isFinite(age)?age:undefined;
-  if(p)Object.assign(p,data);else{const similar=similarPeople(db.players,data.name);if(similar.length&&!confirm('Πιθανή υπάρχουσα καρτέλα: '+similar.slice(0,5).map(x=>x.name+' #'+x.id).join(', ')+'. Να δημιουργηθεί ξεχωριστή καρτέλα;'))throw Error('Η δημιουργία καρτέλας ακυρώθηκε.');p={...data,id:++db.seq,profiles:{tennis:{level:E.defaultLevel('tennis'),gender:'same',av:E.allAv(),frequency:0,surface:''}}};db.players.push(p)}profileId=p.id;log('Καρτέλα πελάτη',p.name)})}
+  if(p)Object.assign(p,data);else{const similar=similarPeople(db.players,data.name);if(similar.length&&!confirm('Πιθανή υπάρχουσα καρτέλα: '+similar.slice(0,5).map(x=>x.name+' #'+x.id).join(', ')+'. Να δημιουργηθεί ξεχωριστή καρτέλα;'))throw Error('Η δημιουργία καρτέλας ακυρώθηκε.');p={...data,id:E.nextPlayerId(db),profiles:{tennis:{level:E.defaultLevel('tennis'),gender:'same',av:E.allAv(),frequency:0,surface:''}}};db.players.push(p)}profileId=p.id;log('Καρτέλα πελάτη',p.name)})}
 function avFields(av){return E.days.map((d,i)=>field(d,input('av'+i,(av[i]||[]).map(a=>E.tm(a[0])+'-'+E.tm(a[1])).join(', '),'text','placeholder="08:00-12:00, 17:00-21:00"'))).join('')}
 function readAv(f){return E.days.map((_,i)=>{let v=String(f.get('av'+i)||'').trim();if(!v)return [];let a=v.split(',').map(x=>{let z=x.trim().split('-').map(t=>E.mins(t.trim()));E.check(z.length===2&&z[0]>=480&&z[0]<z[1]&&z[1]<=1440,'Μη έγκυρο ωράριο');return z}).sort((a,b)=>a[0]-b[0]);let merged=[];for(let r of a){let last=merged.at(-1);if(last&&r[0]<=last[1])last[1]=Math.max(last[1],r[1]);else merged.push(r)}return merged})}
 function editProfile(p,s){let v=p.profiles[s]||{level:E.defaultLevel(s),gender:'same',frequency:0,av:E.allAv(),surface:''};dialog('Προτιμήσεις · '+sportName(s),`<form><div class="grid">${field('Επίπεδο',select('level',E.levelsFor(s).map((l,i)=>[i+1,l]),v.level))}${field('Φύλο αντιπάλου',select('gender',genderOpts,v.gender))}${field('Επιθυμητή συχνότητα / εβδομάδα (0 = χωρίς στόχο)',input('frequency',v.frequency,'number','min="0" max="14"'))}${s==='tennis'?field('Επιφάνεια',select('surface',[['','Οποιαδήποτε'],['Μοκέτα','Μοκέτα'],['Σκληρό','Σκληρό']],v.surface)):''}</div><h3>Εβδομαδιαία διαθεσιμότητα</h3><p>Κενό πεδίο = μη διαθέσιμος. Γνωστοί πελάτες ενός αιτήματος δηλώνουν οι ίδιοι τις αποδεκτές ώρες.</p>${avFields(v.av)}<button>Αποθήκευση</button></form>`,f=>{p.profiles[s]={level:+f.get('level'),gender:f.get('gender'),frequency:+f.get('frequency'),surface:f.get('surface')||'',av:readAv(f)};log('Προτιμήσεις πελάτη',p.name+' · '+s)})}
@@ -116,7 +116,7 @@ function auditPage(){content(card('Ιστορικό ενεργειών',rows(['�
 function clearPeopleDialog() {
   E.check(user?.role === 'admin','Απαιτείται σύνδεση ως Διοίκηση.');
   dialog('Διαγραφή πελατών και προπονητών',`<form>
-    <p>Θα διαγραφούν οι καρτέλες πελατών και προπονητών, τα αιτήματα, οι κρατήσεις τους και το ιστορικό ακυρώσεων. Οι εγκαταστάσεις και οι δεσμεύσεις χωρίς συμμετέχοντες διατηρούνται.</p>
+    <p>Θα διαγραφούν οι καρτέλες πελατών και προπονητών, τα αιτήματα, οι κρατήσεις τους και το ιστορικό ακυρώσεων. Οι εγκαταστάσεις και οι δεσμεύσεις χωρίς συμμετέχοντες διατηρούνται. Η αρίθμηση νέων παικτών ξεκινά ξανά από το 1.</p>
     ${field('Κωδικός Διοίκησης',input('adminPassword','','password','required autocomplete="current-password" aria-label="'+(lang==='en'?'Administration password':'Κωδικός Διοίκησης')+'"'))}
     <button class="danger" type="submit">Οριστική διαγραφή</button>
   </form>`, fields => {
@@ -125,6 +125,7 @@ function clearPeopleDialog() {
     const next = E.clone(db);
     next.bookings = next.bookings.filter(b => b.activity === 'block' && !b.coach && !b.players.length);
     for (const key of ['players','coaches','requests','holds','relations','cancellations']) next[key] = [];
+    next.playerSeq = 0;
     E.audit(next,'Διαγραφή πελατών και προπονητών','Εκκαθάριση καρτελών',user.name);
     localStorage.setItem(key,JSON.stringify(next));
     db = next;
