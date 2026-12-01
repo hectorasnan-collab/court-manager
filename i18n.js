@@ -1,5 +1,14 @@
 /* Local dictionary: interface labels only. User-entered data stays unchanged. */
-(()=>{let pairs=`Άθλημα και συμμετέχοντες|Sport and participants
+(()=>{let pairs=`Διαχείριση καρτελών|Profile management
+Διαγραφή όλων των πελατών και προπονητών|Delete all customers and coaches
+Διαγραφή πελατών και προπονητών|Delete customers and coaches
+Απαιτείται σύνδεση ως Διοίκηση.|An administrator must sign in.
+Κωδικός Διοίκησης|Administration password
+Λάθος κωδικός Διοίκησης.|Incorrect administration password.
+Οριστική διαγραφή|Delete permanently
+Οι καρτέλες πελατών και προπονητών διαγράφηκαν.|All customer and coach profiles were deleted.
+Θα διαγραφούν οι καρτέλες πελατών και προπονητών, τα αιτήματα, οι κρατήσεις τους και το ιστορικό ακυρώσεων. Οι εγκαταστάσεις και οι δεσμεύσεις χωρίς συμμετέχοντες διατηρούνται.|This deletes customer and coach profiles, their requests and bookings, and cancellation history. Facilities and blocks without participants are retained.
+Άθλημα και συμμετέχοντες|Sport and participants
 Γνωστοί πελάτες|Known participants
 Διαθεσιμότητα|Availability
 Προτιμήσεις κράτησης|Booking preferences
